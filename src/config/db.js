@@ -6,27 +6,45 @@ const { Pool, types } = require('pg');
 // instead of node-postgres's default string representation.
 types.setTypeParser(1700, (val) => (val === null ? null : parseFloat(val)));
 
-const connectionString =
-  process.env.POSTGRES_URL || process.env.DATABASE_URL || process.env.POSTGRES_URL_NON_POOLING;
+function getConnectionString() {
+  const connectionString =
+    process.env.POSTGRES_URL || process.env.DATABASE_URL || process.env.POSTGRES_URL_NON_POOLING;
 
-if (!connectionString) {
-  throw new Error(
-    'No Postgres connection string found. Set POSTGRES_URL (or DATABASE_URL) in your environment — ' +
-      'e.g. via `vercel env pull` for a Vercel Postgres database, or a local Postgres instance for development.'
-  );
+  if (!connectionString) {
+    throw new Error(
+      'No Postgres connection string found. Set POSTGRES_URL (or DATABASE_URL) in your environment — ' +
+        'e.g. via `vercel env pull` for a Vercel Postgres database, or a local Postgres instance for development.'
+    );
+  }
+
+  return connectionString;
 }
 
-const pool = new Pool({
-  connectionString,
-  ssl: /localhost|127\.0\.0\.1/.test(connectionString) ? false : { rejectUnauthorized: false },
-});
+let pool = null;
+
+function getPool() {
+  if (!pool) {
+    const connectionString = getConnectionString();
+    pool = new Pool({
+      connectionString,
+      ssl: /localhost|127\.0\.0\.1/.test(connectionString) ? false : { rejectUnauthorized: false },
+    });
+  }
+  return pool;
+}
+
+const poolFacade = {
+  query: (...args) => getPool().query(...args),
+  connect: (...args) => getPool().connect(...args),
+  end: (...args) => getPool().end(...args),
+};
 
 let schemaReady = null;
 
 function ensureSchema() {
   if (!schemaReady) {
     const schema = fs.readFileSync(path.join(__dirname, '..', 'db', 'schema.sql'), 'utf8');
-    schemaReady = pool.query(schema).catch((err) => {
+    schemaReady = getPool().query(schema).catch((err) => {
       schemaReady = null; // allow a retry on the next call if it failed
       throw err;
     });
@@ -36,7 +54,7 @@ function ensureSchema() {
 
 async function query(text, params) {
   await ensureSchema();
-  return pool.query(text, params);
+  return getPool().query(text, params);
 }
 
 // For multi-statement transactions (checkout, inventory adjustments) where
@@ -44,7 +62,7 @@ async function query(text, params) {
 // BEGIN/COMMIT/ROLLBACK and must always release the client.
 async function getClient() {
   await ensureSchema();
-  return pool.connect();
+  return getPool().connect();
 }
 
-module.exports = { query, getClient, pool, ensureSchema };
+module.exports = { query, getClient, pool: poolFacade, ensureSchema };
